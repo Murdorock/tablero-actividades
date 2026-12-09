@@ -103,12 +103,20 @@
                     </div>
                     <button class="btn" onclick="abrirModalCoordenadas()">🗺️ Generar Coordenadas</button>
                 </div>
-                <div class="status-card">
+                                <div class="status-card">
                     <h3>📊 Rangos Lectura</h3>
                     <div class="status-indicator">
                         <span>Visualizar datos cargados</span>
                     </div>
                     <button class="btn" id="btnVerTabla" onclick="abrirModalRangosLectura()">📊 Generar Rangos</button>
+                </div>
+                <div class="status-card">
+                    <h3>⬇️ Exportar Datos</h3>
+                    <div class="status-indicator">
+                        <span>Descarga completa de las 75 columnas</span>
+                    </div>
+                    <div id="exportProgreso" style="font-size:0.85em; color:#a78bfa; margin:6px 0;"></div>
+                    <button class="btn btn-success" id="btnExportarTodo" onclick="abrirModalExportarTodo()">⬇️ Exportar Excel (todas las columnas)</button>
                 </div>
             </div>
             <!-- Columns Info -->
@@ -1383,10 +1391,228 @@
             XLSX.writeFile(workbook, 'coordenadas_instalaciones.xlsx');
         }
 
-        // Cerrar modal de coordenadas
+                // Cerrar modal de coordenadas
         function cerrarModalCoordenadas() {
             document.getElementById('modalCoordenadas').style.display = 'none';
         }
+
+        /* ============================================================
+           EXPORTACIÓN COMPLETA (75 columnas) CON FILTROS
+           ============================================================ */
+        // Columnas que son de tipo numérico (para construir rangos/valores exactos)
+        const columnasExportDisponibles = expectedColumns.slice(); // las 75 columnas de la tabla
+
+        // Cache de datos ya cargados desde Supabase (para no re-consultar en cada exportación)
+        let datosExportCache = null;
+
+        function abrirModalExportarTodo() {
+            const modal = document.getElementById('modalExportarTodo');
+            modal.style.display = 'block';
+            renderColumnasChecklist();
+            renderFiltrosExportar();
+            document.getElementById('exportStatus').textContent = '';
+        }
+
+        function cerrarModalExportarTodo() {
+            document.getElementById('modalExportarTodo').style.display = 'none';
+        }
+
+        // Renderiza la lista de checkboxes con las 75 columnas
+        function renderColumnasChecklist() {
+            const cont = document.getElementById('columnasChecklist');
+            cont.innerHTML = columnasExportDisponibles.map(col => `
+                <label style="display:flex; align-items:center; gap:8px; color:#e2e8f0; font-size:0.85rem; cursor:pointer;">
+                    <input type="checkbox" class="chk-col" value="${col}" checked onchange="renderFiltrosExportar()">
+                    ${col}
+                </label>
+            `).join('');
+        }
+
+        function seleccionarTodasColumnas(valor) {
+            document.querySelectorAll('.chk-col').forEach(chk => { chk.checked = valor; });
+            renderFiltrosExportar();
+        }
+
+        // Devuelve el array de columnas actualmente seleccionadas
+        function getColumnasSeleccionadas() {
+            return Array.from(document.querySelectorAll('.chk-col'))
+                .filter(chk => chk.checked)
+                .map(chk => chk.value);
+        }
+
+        // Genera dinámicamente los campos de filtro para cada columna seleccionada
+        function renderFiltrosExportar() {
+            const cont = document.getElementById('filtrosExportar');
+            const seleccionadas = getColumnasSeleccionadas();
+            // Conservar valores previos por columna
+            const previos = {};
+            cont.querySelectorAll('[data-col]').forEach(el => {
+                previos[el.dataset.col] = el.value;
+            });
+
+            if (seleccionadas.length === 0) {
+                cont.innerHTML = '<span style="color:#94a3b8;">Selecciona al menos una columna para configurar filtros.</span>';
+                return;
+            }
+
+            cont.innerHTML = seleccionadas.map(col => `
+                <div style="display:flex; flex-direction:column; gap:4px;">
+                    <label style="color:#cbd5e1; font-size:0.8rem;">${col}</label>
+                    <input type="text" data-col="${col}" placeholder="Filtrar por..." value="${previos[col] || ''}"
+                        style="width:180px; padding:6px 10px;">
+                </div>
+            `).join('');
+        }
+
+        // Reúne los filtros activos: { columna: valorTexto }
+        function getFiltrosActivos() {
+            const filtros = {};
+            document.querySelectorAll('#filtrosExportar [data-col]').forEach(el => {
+                const val = el.value.trim();
+                if (val !== '') filtros[el.dataset.col] = val;
+            });
+            return filtros;
+        }
+
+        // Carga TODAS las filas de la tabla paginando (con las columnas seleccionadas)
+        async function cargarTodosLosDatos(columnas) {
+            const statusEl = document.getElementById('exportStatus');
+            const PAGE = 1000;
+            let allData = [];
+            let from = 0;
+            let hasMore = true;
+            const colSelect = columnas.join(',');
+
+            while (hasMore) {
+                const { data, error } = await supabaseSecuencia
+                    .from('secuencia_sin_lectura')
+                    .select(colSelect)
+                    .order('consecutivo_reporte', { ascending: true })
+                    .range(from, from + PAGE - 1);
+                if (error) throw new Error('Error al consultar datos: ' + error.message);
+
+                if (data && data.length > 0) {
+                    allData = allData.concat(data);
+                    from += PAGE;
+                    statusEl.textContent = `Cargando... ${allData.length.toLocaleString()} registros leídos`;
+                    if (data.length < PAGE) hasMore = false;
+                } else {
+                    hasMore = false;
+                }
+            }
+            return allData;
+        }
+
+        // Aplica los filtros construidos (comparación flexible: contiene para texto, rango exacto para números)
+        function aplicarFiltros(datos, filtros) {
+            const campos = Object.keys(filtros);
+            if (campos.length === 0) return datos;
+
+            return datos.filter(row => {
+                return campos.every(col => {
+                    const filtroRaw = filtros[col];
+                    const valorCell = row[col];
+                    if (valorCell === null || valorCell === undefined) return false;
+                    const cellStr = String(valorCell).toLowerCase().trim();
+
+                    // Soporta rango numérico con formato "min-max" o "min..max"
+                    const rangoMatch = filtroRaw.match(/^(-?\d+(\.\d+)?)\s*(?:-|\.\.)\s*(-?\d+(\.\d+)?)$/);
+                    if (rangoMatch && numericFields.includes(col)) {
+                        const min = parseFloat(rangoMatch[1]);
+                        const max = parseFloat(rangoMatch[3]);
+                        const num = parseFloat(cellStr);
+                        if (isNaN(num)) return false;
+                        return num >= min && num <= max;
+                    }
+
+                    // Igualdad exacta si el valor ingresado es idéntico
+                    if (cellStr === filtroRaw.toLowerCase().trim()) return true;
+
+                    // Coincidencia parcial (contiene)
+                    return cellStr.includes(filtroRaw.toLowerCase().trim());
+                });
+            });
+        }
+
+        // Ejecuta la exportación completa
+        async function exportarCompleto() {
+            const statusEl = document.getElementById('exportStatus');
+            const btn = document.getElementById('btnEjecutarExport');
+            const columnas = getColumnasSeleccionadas();
+
+            if (columnas.length === 0) {
+                statusEl.style.color = '#ef4444';
+                statusEl.textContent = '⚠️ Debes seleccionar al menos una columna.';
+                return;
+            }
+
+            btn.disabled = true;
+            statusEl.style.color = '#a78bfa';
+            statusEl.textContent = '⏳ Iniciando carga de datos...';
+
+            try {
+                const datos = await cargarTodosLosDatos(columnas);
+                statusEl.textContent = `✅ ${datos.length.toLocaleString()} registros cargados. Aplicando filtros...`;
+
+                const filtros = getFiltrosActivos();
+                const datosFiltrados = aplicarFiltros(datos, filtros);
+
+                if (datosFiltrados.length === 0) {
+                    statusEl.style.color = '#eab308';
+                    statusEl.textContent = '⚠️ Los filtros aplicados no arrojaron resultados.';
+                    btn.disabled = false;
+                    return;
+                }
+
+                statusEl.textContent = `📄 Generando archivo con ${datosFiltrados.length.toLocaleString()} registros...`;
+
+                const formato = document.getElementById('formatoExport').value;
+                // Reordenar cada fila según las columnas seleccionadas (mantener encabezados)
+                const filasOrdenadas = datosFiltrados.map(row => {
+                    const r = {};
+                    columnas.forEach(col => { r[col] = row[col] !== undefined ? row[col] : null; });
+                    return r;
+                });
+
+                const timestamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+
+                if (formato === 'csv') {
+                    const worksheet = XLSX.utils.json_to_sheet(filasOrdenadas);
+                    const csv = XLSX.utils.sheet_to_csv(worksheet);
+                    const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(blob);
+                    link.download = `secuencia_sin_lectura_${timestamp}.csv`;
+                    link.click();
+                    URL.revokeObjectURL(link.href);
+                } else {
+                    const worksheet = XLSX.utils.json_to_sheet(filasOrdenadas);
+                    const workbook = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(workbook, worksheet, 'secuencia_sin_lectura');
+                    XLSX.writeFile(workbook, `secuencia_sin_lectura_${timestamp}.xlsx`);
+                }
+
+                statusEl.style.color = '#22c55e';
+                statusEl.textContent = `🎉 ¡Exportación completada! ${datosFiltrados.length.toLocaleString()} registros, ${columnas.length} columnas.`;
+                logEvent(`⬇️ Exportación Excel/CSV: ${datosFiltrados.length.toLocaleString()} registros, ${columnas.length} columnas`, 'success');
+            } catch (error) {
+                console.error('Error exportando:', error);
+                statusEl.style.color = '#ef4444';
+                statusEl.textContent = '❌ Error: ' + error.message;
+                logEvent('❌ Error en exportación: ' + error.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        // Cerrar el modal de exportación al hacer clic fuera
+        window.addEventListener('click', function(event) {
+            const modalExp = document.getElementById('modalExportarTodo');
+            if (event.target === modalExp) {
+                modalExp.style.display = 'none';
+            }
+        });
+
         // --- FIN JS NUEVO ---
     </script>
 
@@ -1423,9 +1649,44 @@
                 <h2 style="color: #e2e8f0;">📊 Rangos de Lectura</h2>
                 <button onclick="cerrarModalRangosLectura()" style="background: #ef4444; color: white; border: none; padding: 10px 20px; border-radius: 5px; cursor: pointer; font-size: 1rem;">✕ Cerrar</button>
             </div>
-            <div id="contenidoModalRangosLectura" style="overflow-x: auto;">
+                        <div id="contenidoModalRangosLectura" style="overflow-x: auto;">
                 <!-- Tabla se generará aquí -->
             </div>
+        </div>
+    </div>
+
+    <!-- Modal de Exportación Completa (75 columnas) -->
+    <div id="modalExportarTodo" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 9999; overflow: auto;">
+        <div style="background: #1e293b; margin: 20px auto; padding: 30px; border-radius: 15px; width: 95%; max-width: 1100px; max-height: 90vh; overflow: auto; box-shadow: 0 20px 40px rgba(0,0,0,0.3);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+                <h2 style="color: #e2e8f0;">⬇️ Exportar datos a Excel</h2>
+                <button onclick="cerrarModalExportarTodo()" style="background: #ef4444; color: white; border: none; padding: 10px 20px; border-radius: 5px; cursor: pointer; font-size: 1rem;">✕ Cerrar</button>
+            </div>
+            <div style="background: #334155; border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                <p style="color: #e2e8f0; margin-bottom: 12px; font-weight: bold;">1️⃣ Selecciona las columnas que deseas incluir:</p>
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                    <button class="btn" style="padding: 8px 16px; font-size: 0.9rem;" onclick="seleccionarTodasColumnas(true)">✅ Todas</button>
+                    <button class="btn btn-warning" style="padding: 8px 16px; font-size: 0.9rem;" onclick="seleccionarTodasColumnas(false)">❌ Ninguna</button>
+                </div>
+                <div id="columnasChecklist" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; max-height: 320px; overflow-y: auto; padding: 10px; background: #1e293b; border-radius: 8px;">
+                    <!-- Se llena dinámicamente -->
+                </div>
+            </div>
+            <div style="background: #334155; border-radius: 10px; padding: 20px; margin-bottom: 20px;">
+                <p style="color: #e2e8f0; margin-bottom: 12px; font-weight: bold;">2️⃣ Filtros opcionales (según columnas seleccionadas):</p>
+                <div id="filtrosExportar" style="display: flex; flex-wrap: wrap; gap: 12px;">
+                    <!-- Se llena dinámicamente -->
+                </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 15px; flex-wrap: wrap; margin-bottom: 16px;">
+                <label style="color: #e2e8f0; font-weight: bold;">Formato:</label>
+                <select id="formatoExport" style="width: auto;">
+                    <option value="xlsx" selected>Excel (.xlsx)</option>
+                    <option value="csv">CSV (.csv)</option>
+                </select>
+                <button class="btn btn-success" id="btnEjecutarExport" onclick="exportarCompleto()">📥 Descargar</button>
+            </div>
+            <div id="exportStatus" style="color: #a78bfa; font-weight: bold; min-height: 24px;"></div>
         </div>
     </div>
 </body>

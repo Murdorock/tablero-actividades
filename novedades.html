@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Novedades - Sistema</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        .novedades-toolbar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 16px;
+            padding: 16px 20px;
+            background: #1e293b;
+            border-radius: 12px;
+            border: 1px solid #334155;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        .novedades-toolbar .novedades-count {
+            margin-left: auto;
+            color: #e2e8f0;
+            font-weight: 600;
+            font-size: 14px;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 8px 12px;
+            white-space: nowrap;
+        }
+
+        .novedades-toolbar .novedades-search {
+            flex: 1 1 260px;
+            min-width: 220px;
+            height: 40px;
+            border-radius: 8px;
+            border: 1px solid #475569;
+            background: #0f172a;
+            color: #e2e8f0;
+            padding: 0 12px;
+            font-size: 14px;
+        }
+
+        .novedades-toolbar .novedades-search::placeholder {
+            color: #64748b;
+        }
+
+        .novedades-toolbar .novedades-search:focus {
+            outline: none;
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+        }
+
+        .novedades-date-range {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 6px 10px;
+        }
+
+        .novedades-date-range label {
+            font-size: 12px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+        }
+
+        .novedades-date-range input[type="date"] {
+            height: 30px;
+            border-radius: 6px;
+            border: 1px solid #475569;
+            background: #1e293b;
+            color: #e2e8f0;
+            padding: 0 8px;
+            font-size: 13px;
+            color-scheme: dark;
+        }
+
+        .novedades-date-range input[type="date"]:focus {
+            outline: none;
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+        }
+
+        #novedadesFilters {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+            gap: 12px;
+            margin-bottom: 20px;
+            padding: 18px 20px;
+            background: #1e293b;
+            border-radius: 12px;
+            border: 1px solid #334155;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        #novedadesFilters .filter-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            align-items: stretch;
+        }
+
+        #novedadesFilters .filter-group label {
+            font-size: 11px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            white-space: normal;
+        }
+
+        #novedadesFilters .filter-group select,
+        #novedadesFilters .filter-group input {
+            height: 38px;
+            min-width: 0;
+            width: 100%;
+            padding: 8px 10px;
+            border: 1px solid #475569;
+            border-radius: 8px;
+            background: #0f172a;
+            color: #e2e8f0;
+            font-size: 13px;
+        }
+
+        #novedadesFilters .filter-group select:focus,
+        #novedadesFilters .filter-group input:focus {
+            outline: none;
+            border-color: #38bdf8;
+            box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
+        }
+
+        .novedades-hint {
+            color: #94a3b8;
+            font-size: 13px;
+            margin-bottom: 12px;
+        }
+    </style>
+</head>
+<body>
+    <div class="table-container">
+        <div class="table-header">
+            <h2>🆕 Novedades</h2>
+            <div class="table-actions">
+                <button type="button" class="btn btn-success" id="novedadesLoadBtn">📤 Cargar archivos</button>
+                <button type="button" class="btn btn-info" id="novedadesRefreshBtn">🔄 Actualizar</button>
+                <button type="button" class="btn btn-primary" id="novedadesExportBtn">📥 Exportar</button>
+                <button type="button" class="btn btn-secondary" onclick="clearNovedadesFilters()">🧹 Limpiar filtros</button>
+                <input type="file" id="novedadesFileInput" accept=".xlsx,.xls" multiple style="display:none;">
+            </div>
+        </div>
+
+        <p class="novedades-hint">
+            Carga 1 o 2 archivos Excel (.xlsx). Se leen las columnas B a la T, omitiendo la columna A y la columna Q.
+            Los datos se guardan en Supabase (se sobrescriben por fecha + código).
+        </p>
+
+        <!-- Barra de estado del guardado en Supabase -->
+        <div id="novedadesSaveStatus" style="display:none; margin-bottom:14px; padding:12px 16px; background:#1e293b; border:1px solid #334155; border-radius:10px;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
+                <span id="novedadesSaveLabel" style="color:#e2e8f0; font-weight:600; font-size:13px;">Guardando en Supabase...</span>
+                <span id="novedadesSavePct" style="margin-left:auto; color:#93c5fd; font-weight:700; font-size:13px;">0%</span>
+            </div>
+            <div style="height:10px; border-radius:999px; background:#334155; overflow:hidden; border:1px solid #475569;">
+                <div id="novedadesSaveBar" style="width:0%; height:100%; background:linear-gradient(135deg,#10b981 0%,#059669 100%); transition:width 0.25s ease;"></div>
+            </div>
+        </div>
+
+        <div class="novedades-toolbar">
+            <input type="text" id="novedadesSearch" class="novedades-search" placeholder="🔍 Búsqueda general en todas las columnas...">
+            <div class="novedades-date-range">
+                <label for="novedadesFechaInicio">Desde</label>
+                <input type="date" id="novedadesFechaInicio">
+                <label for="novedadesFechaFin">Hasta</label>
+                <input type="date" id="novedadesFechaFin">
+            </div>
+            <span class="novedades-count" id="novedadesCount">0 de 0 registros</span>
+        </div>
+
+        <!-- Filtros dinámicos (se generan tras cargar los archivos) -->
+        <div id="novedadesFilters"></div>
+
+        <div class="data-table-wrapper">
+            <div id="novedadesLoading" class="loading" style="display:none;">
+                <div class="spinner"></div>
+                <p>Cargando archivos...</p>
+            </div>
+            <div id="novedadesTableContainer">
+                <div style="text-align:center;padding:40px;color:#94a3b8;">
+                    Cargando datos guardados...
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+    <script src="table-logic-novedades.js"></script>
+</body>
+</html>
