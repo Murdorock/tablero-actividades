@@ -142,6 +142,118 @@
             font-size: 13px;
             margin-bottom: 12px;
         }
+
+        /* Cabecera colapsable de filtros */
+        .novedades-filters-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 12px;
+            padding: 12px 18px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 12px;
+            cursor: pointer;
+            user-select: none;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        .novedades-filters-header:hover {
+            border-color: #38bdf8;
+        }
+
+        .novedades-filters-title {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #e2e8f0;
+            font-weight: 700;
+            font-size: 15px;
+        }
+
+        .novedades-filters-arrow {
+            display: inline-block;
+            transition: transform 0.2s ease;
+            color: #38bdf8;
+            font-size: 13px;
+        }
+
+        .novedades-filters-header.collapsed .novedades-filters-arrow {
+            transform: rotate(-90deg);
+        }
+
+        #novedadesFilters.collapsed {
+            display: none;
+        }
+
+        /* Panel de fechas únicas */
+        .novedades-dates-panel {
+            margin-bottom: 20px;
+            padding: 16px 18px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        .novedades-dates-panel h3 {
+            margin: 0 0 12px 0;
+            font-size: 13px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .novedades-dates-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .novedades-date-chip {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            border: 1px solid #475569;
+            background: #0f172a;
+            color: #e2e8f0;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .novedades-date-chip:hover {
+            border-color: #38bdf8;
+            color: #ffffff;
+        }
+
+        .novedades-date-chip.active {
+            background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 100%);
+            border-color: #38bdf8;
+            color: #0f172a;
+        }
+
+        .novedades-date-chip .chip-count {
+            font-size: 11px;
+            font-weight: 700;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: rgba(148, 163, 184, 0.25);
+        }
+
+        .novedades-date-chip.active .chip-count {
+            background: rgba(15, 23, 42, 0.25);
+        }
+
+        .novedades-dates-empty {
+            color: #94a3b8;
+            font-size: 13px;
+        }
     </style>
 </head>
 <body>
@@ -184,8 +296,24 @@
             <span class="novedades-count" id="novedadesCount">0 de 0 registros</span>
         </div>
 
-        <!-- Filtros dinámicos (se generan tras cargar los archivos) -->
-        <div id="novedadesFilters"></div>
+        <!-- Panel de fechas únicas subidas (global de la tabla) -->
+        <div class="novedades-dates-panel">
+            <h3>📅 Fechas cargadas (global)</h3>
+            <div id="novedadesDatesList" class="novedades-dates-list">
+                <span class="novedades-dates-empty">Cargando...</span>
+            </div>
+        </div>
+
+        <!-- Cabecera colapsable de filtros -->
+        <div class="novedades-filters-header collapsed" id="novedadesFiltersHeader">
+            <div class="novedades-filters-title">
+                <span class="novedades-filters-arrow" id="novedadesFiltersArrow">▼</span>
+                <span>🔎 Filtros por columna</span>
+            </div>
+            <span style="color:#94a3b8; font-size:12px;">Clic para mostrar / ocultar</span>
+        </div>
+        <!-- Filtros dinámicos (se generan tras cargar los datos) -->
+        <div id="novedadesFilters" class="collapsed"></div>
 
         <div class="data-table-wrapper">
             <div id="novedadesLoading" class="loading" style="display:none;">

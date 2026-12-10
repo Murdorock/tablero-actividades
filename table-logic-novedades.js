@@ -50,8 +50,11 @@ const NOVEDADES_COLUMNS = [
 
 const NOVEDADES_TABLE = 'novedades';
 
-let novedadesData = [];      // Todas las filas cargadas (archivos o Supabase)
-let novedadesFiltered = [];  // Filas tras aplicar filtros
+let novedadesData = [];        // TODAS las filas (global de la tabla)
+let novedadesFiltered = [];    // Filas tras aplicar filtros
+let novedadesFechas = [];      // Lista de fechas únicas (desc) global
+let novedadesFechaActiva = null; // Fecha seleccionada mediante chip (opcional)
+let novedadesMostrandoReciente = true; // true = vista inicial por defecto (última fecha)
 
 // ---------- Cliente Supabase ----------
 // Se usa el cliente global creado por config.js. Si no existe, se intenta
@@ -167,6 +170,16 @@ document.addEventListener('DOMContentLoaded', function () {
         fechaFinInput.addEventListener('change', applyNovedadesFilters);
     }
 
+    // Toggle colapsable de filtros
+    const filtersHeader = document.getElementById('novedadesFiltersHeader');
+    const filtersBox = document.getElementById('novedadesFilters');
+    if (filtersHeader && filtersBox) {
+        filtersHeader.addEventListener('click', () => {
+            const collapsed = filtersBox.classList.toggle('collapsed');
+            filtersHeader.classList.toggle('collapsed', collapsed);
+        });
+    }
+
     // Cargar datos ya guardados en Supabase al abrir la página
     cargarNovedadesDesdeSupabase(false);
 });
@@ -209,6 +222,12 @@ async function cargarNovedadesDesdeSupabase(mostrarMensaje) {
         });
 
         buildNovedadesFilters();
+
+        // Calcular fechas únicas globales y preparar vista inicial (última fecha)
+        actualizarFechasGlobales();
+        novedadesFechaActiva = null;
+        novedadesMostrandoReciente = true;
+
         applyNovedadesFilters();
 
         if (mostrarMensaje) {
@@ -299,6 +318,9 @@ function finishLoading(count) {
 
     // Mostrar primeros resultados locales mientras se guarda
     buildNovedadesFilters();
+    actualizarFechasGlobales();
+    novedadesFechaActiva = null;
+    novedadesMostrandoReciente = true;
     applyNovedadesFilters();
 
     showNovedadesMessage(`${novedadesData.length} registros leídos de ${count} archivo(s). Guardando en Supabase...`, 'info');
@@ -450,6 +472,74 @@ function parseNovedadesRows(rows, fileName) {
     return result;
 }
 
+// ---------- Fechas únicas globales ----------
+// Recalcula novedadesFechas (ordenadas desc) con el conteo por fecha y
+// renderiza la lista de chips en el panel.
+function actualizarFechasGlobales() {
+    const conteo = new Map(); // fecha -> cantidad
+
+    novedadesData.forEach((row) => {
+        const f = normalizarFechaISO(row.fecha);
+        if (!f) return;
+        conteo.set(f, (conteo.get(f) || 0) + 1);
+    });
+
+    novedadesFechas = Array.from(conteo.entries())
+        .sort((a, b) => b[0].localeCompare(a[0])) // desc
+        .map(([fecha, count]) => ({ fecha, count }));
+
+    renderNovedadesDates();
+}
+
+function renderNovedadesDates() {
+    const container = document.getElementById('novedadesDatesList');
+    if (!container) return;
+    container.innerHTML = '';
+
+    if (novedadesFechas.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'novedades-dates-empty';
+        empty.textContent = 'Aún no hay fechas cargadas.';
+        container.appendChild(empty);
+        return;
+    }
+
+    novedadesFechas.forEach((item) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'novedades-date-chip';
+        if (novedadesFechaActiva === item.fecha) chip.classList.add('active');
+
+        const fechaSpan = document.createElement('span');
+        fechaSpan.textContent = item.fecha;
+
+        const countSpan = document.createElement('span');
+        countSpan.className = 'chip-count';
+        countSpan.textContent = item.count;
+
+        chip.appendChild(fechaSpan);
+        chip.appendChild(countSpan);
+
+        chip.addEventListener('click', () => seleccionarFecha(item.fecha));
+
+        container.appendChild(chip);
+    });
+}
+
+// Selecciona una fecha concreta en el panel (clic en chip). Si se vuelve a
+// pulsar la misma, se deselecciona y se vuelve a la vista por defecto.
+function seleccionarFecha(fecha) {
+    if (novedadesFechaActiva === fecha) {
+        novedadesFechaActiva = null;
+        novedadesMostrandoReciente = true;
+    } else {
+        novedadesFechaActiva = fecha;
+        novedadesMostrandoReciente = false;
+    }
+    renderNovedadesDates();
+    applyNovedadesFilters();
+}
+
 // ---------- Filtros dinámicos ----------
 function buildNovedadesFilters() {
     const container = document.getElementById('novedadesFilters');
@@ -540,13 +630,36 @@ function applyNovedadesFilters() {
     const fechaInicio = fechaInicioInput && fechaInicioInput.value ? fechaInicioInput.value : null;
     const fechaFin = fechaFinInput && fechaFinInput.value ? fechaFinInput.value : null;
 
+    // ¿El usuario está explorando el global? (búsqueda, rango de fechas,
+    // filtros de columna o chip de fecha seleccionado)
+    const explorandoGlobal =
+        globalQuery !== '' ||
+        !!fechaInicio || !!fechaFin ||
+        activeFilters.length > 0 ||
+        !!novedadesFechaActiva;
+
+    // Fecha por defecto (la más reciente) cuando NO se está explorando global
+    const fechaMasReciente = novedadesFechas.length > 0 ? novedadesFechas[0].fecha : null;
+
     novedadesFiltered = novedadesData.filter((row) => {
-        // Filtro por rango de fechas
-        if (fechaInicio || fechaFin) {
-            const rowFecha = normalizarFechaISO(row.fecha);
-            if (!rowFecha) return false; // sin fecha válida -> se excluye cuando hay rango
-            if (fechaInicio && rowFecha < fechaInicio) return false;
-            if (fechaFin && rowFecha > fechaFin) return false;
+        const rowFecha = normalizarFechaISO(row.fecha);
+
+        // --- Filtro de fecha ---
+        if (!explorandoGlobal) {
+            // Vista inicial: SOLO la fecha más reciente
+            if (!fechaMasReciente) return false;
+            if (rowFecha !== fechaMasReciente) return false;
+        } else {
+            // Exploración global: aplicar chip de fecha si existe
+            if (novedadesFechaActiva) {
+                if (rowFecha !== novedadesFechaActiva) return false;
+            }
+            // Rango de fechas
+            if (fechaInicio || fechaFin) {
+                if (!rowFecha) return false;
+                if (fechaInicio && rowFecha < fechaInicio) return false;
+                if (fechaFin && rowFecha > fechaFin) return false;
+            }
         }
 
         // Filtros por columna
@@ -567,6 +680,8 @@ function applyNovedadesFilters() {
         return true;
     });
 
+    novedadesMostrandoReciente = !explorandoGlobal;
+
     renderNovedadesTable(novedadesFiltered);
     updateNovedadesCount();
 }
@@ -582,13 +697,25 @@ function clearNovedadesFilters() {
     if (fechaInicioInput) fechaInicioInput.value = '';
     const fechaFinInput = document.getElementById('novedadesFechaFin');
     if (fechaFinInput) fechaFinInput.value = '';
+    // Reset del chip de fecha y volver a la vista por defecto (más reciente)
+    novedadesFechaActiva = null;
+    novedadesMostrandoReciente = true;
+    renderNovedadesDates();
     applyNovedadesFilters();
 }
 
 function updateNovedadesCount() {
     const countEl = document.getElementById('novedadesCount');
-    if (countEl) {
-        countEl.textContent = `${novedadesFiltered.length} de ${novedadesData.length} registros`;
+    if (!countEl) return;
+
+    const total = novedadesData.length;
+    if (novedadesMostrandoReciente && novedadesFechas.length > 0 && !novedadesFechaActiva) {
+        const f = novedadesFechas[0].fecha;
+        countEl.textContent = `${novedadesFiltered.length} de ${total} registros · última fecha (${f})`;
+    } else if (novedadesFechaActiva) {
+        countEl.textContent = `${novedadesFiltered.length} de ${total} registros · fecha ${novedadesFechaActiva}`;
+    } else {
+        countEl.textContent = `${novedadesFiltered.length} de ${total} registros (global)`;
     }
 }
 
