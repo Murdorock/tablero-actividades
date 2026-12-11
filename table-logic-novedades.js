@@ -822,7 +822,7 @@ function exportNovedadesToExcel() {
 //        - su columna `novedad` es una de las permitidas:
 //          APOYO, CAPACITACION, DISPONIBLE, LECTURA, RESTRICCION.
 //   5. Exporta un XLSX con columnas:
-//        CEDULA | NOMBRE | NOVEDAD | SUPERVISOR ZONA | FECHA
+//        CEDULA | CODIGO | NOMBRE | NOVEDAD | SUPERVISOR ZONA | FECHA
 // ============================================================
 
 const NOVEDADES_VALIDAS_ANALISIS = [
@@ -1004,7 +1004,7 @@ async function analizarArchivoExterno(file) {
         // Solo las columnas que necesitamos
         const { data, error } = await client
             .from(NOVEDADES_TABLE)
-            .select('fecha, nombre, cedula, novedad, supervisor_zona');
+            .select('fecha, nombre, codigo, cedula, novedad, supervisor_zona');
         if (error) throw error;
         novedadesRows = data || [];
     } catch (err) {
@@ -1113,6 +1113,7 @@ async function analizarArchivoExterno(file) {
         validas++;
         reporte.push({
             cedula: cedulaNorm,
+            codigo: coerceCell(row.codigo) || '',
             nombre: coerceCell(row.nombre) || '',
             novedad: novedadVal,
             supervisor_zona: coerceCell(row.supervisor_zona) || '',
@@ -1183,10 +1184,11 @@ function renderNovedadesAnalisisResumen(stats) {
 
 // Genera y descarga el XLSX con el resultado del análisis.
 function exportarResultadoAnalisis(reporte, nombreOriginal) {
-    const headers = ['CEDULA', 'NOMBRE', 'NOVEDAD', 'SUPERVISOR ZONA', 'FECHA'];
+    const headers = ['CEDULA', 'CODIGO', 'NOMBRE', 'NOVEDAD', 'SUPERVISOR ZONA', 'FECHA'];
 
     const exportRows = reporte.map((r) => ({
         'CEDULA': r.cedula,
+        'CODIGO': r.codigo,
         'NOMBRE': r.nombre,
         'NOVEDAD': r.novedad,
         'SUPERVISOR ZONA': r.supervisor_zona,
@@ -1199,6 +1201,7 @@ function exportarResultadoAnalisis(reporte, nombreOriginal) {
         // Anchos de columna orientativos
         worksheet['!cols'] = [
             { wch: 16 }, // CEDULA
+            { wch: 16 }, // CODIGO
             { wch: 34 }, // NOMBRE
             { wch: 16 }, // NOVEDAD
             { wch: 28 }, // SUPERVISOR ZONA
