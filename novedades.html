@@ -254,6 +254,83 @@
             color: #94a3b8;
             font-size: 13px;
         }
+
+        /* Botón de análisis */
+        .table-actions .btn-warning {
+            background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+            color: #0f172a;
+            border: 1px solid #d97706;
+            font-weight: 700;
+        }
+
+        .table-actions .btn-warning:hover {
+            background: linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%);
+        }
+
+        /* Panel de resultado del análisis XLSX */
+        .novedades-analisis-panel {
+            margin-bottom: 20px;
+            padding: 16px 18px;
+            background: #1e293b;
+            border: 1px solid #334155;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        .novedades-analisis-panel h3 {
+            margin: 0 0 12px 0;
+            font-size: 13px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+        }
+
+        .novedades-analisis-stats {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .novedades-stat-chip {
+            flex: 1 1 150px;
+            min-width: 140px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            background: #0f172a;
+            border: 1px solid #334155;
+        }
+
+        .novedades-stat-chip .stat-label {
+            display: block;
+            font-size: 11px;
+            font-weight: 700;
+            color: #93c5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            margin-bottom: 4px;
+        }
+
+        .novedades-stat-chip .stat-value {
+            display: block;
+            font-size: 20px;
+            font-weight: 800;
+            color: #e2e8f0;
+        }
+
+        .novedades-stat-chip.stat-faltante .stat-value { color: #fbbf24; }
+        .novedades-stat-chip.stat-valida .stat-value { color: #34d399; }
+        .novedades-stat-chip.stat-fecha-warn .stat-value { color: #f87171; }
+
+        .novedades-analisis-aviso {
+            margin-top: 12px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            background: rgba(248, 113, 113, 0.12);
+            border: 1px solid #7f1d1d;
+            color: #fca5a5;
+            font-size: 13px;
+        }
     </style>
 </head>
 <body>
@@ -265,7 +342,9 @@
                 <button type="button" class="btn btn-info" id="novedadesRefreshBtn">🔄 Actualizar</button>
                 <button type="button" class="btn btn-primary" id="novedadesExportBtn">📥 Exportar</button>
                 <button type="button" class="btn btn-secondary" onclick="clearNovedadesFilters()">🧹 Limpiar filtros</button>
+                <button type="button" class="btn btn-warning" id="novedadesAnalisisBtn" title="Carga un XLSX con las hojas 'charlas y habilitacion' y 'Preoperacional'">📊 HABILITACIÓN</button>
                 <input type="file" id="novedadesFileInput" accept=".xlsx,.xls" multiple style="display:none;">
+                <input type="file" id="novedadesAnalisisFileInput" accept=".xlsx,.xls" style="display:none;">
             </div>
         </div>
 
@@ -302,6 +381,13 @@
             <div id="novedadesDatesList" class="novedades-dates-list">
                 <span class="novedades-dates-empty">Cargando...</span>
             </div>
+        </div>
+
+        <!-- Panel de resultado del análisis XLSX (oculto por defecto) -->
+        <div class="novedades-analisis-panel" id="novedadesAnalisisPanel" style="display:none;">
+            <h3>📊 Resultado del análisis XLSX</h3>
+            <div class="novedades-analisis-stats" id="novedadesAnalisisStats"></div>
+            <div class="novedades-analisis-aviso" id="novedadesAnalisisAviso" style="display:none;"></div>
         </div>
 
         <!-- Cabecera colapsable de filtros -->

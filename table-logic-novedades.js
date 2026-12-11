@@ -180,6 +180,18 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    // Análisis XLSX externo (hojas 'charlas y habilitacion' y 'Preoperacional')
+    const analisisBtn = document.getElementById('novedadesAnalisisBtn');
+    const analisisInput = document.getElementById('novedadesAnalisisFileInput');
+    if (analisisBtn && analisisInput) {
+        analisisBtn.addEventListener('click', () => analisisInput.click());
+        analisisInput.addEventListener('change', (e) => {
+            const file = (e.target.files || [])[0];
+            if (file) analizarArchivoExterno(file);
+            e.target.value = '';
+        });
+    }
+
     // Cargar datos ya guardados en Supabase al abrir la página
     cargarNovedadesDesdeSupabase(false);
 });
@@ -788,5 +800,424 @@ function exportNovedadesToExcel() {
         showNovedadesMessage(`Archivo ${filename} descargado (${exportRows.length} registros).`, 'success');
     } catch (err) {
         showNovedadesMessage('Error al exportar: ' + err.message, 'error');
+    }
+}
+
+// ============================================================
+// ANÁLISIS XLSX EXTERNO (hojas 'charlas y habilitacion' / 'Preoperacional')
+// ------------------------------------------------------------
+// Flujo:
+//   1. Lee el archivo externo y localiza las 2 hojas (por nombre, sin
+//      distinguir mayúsculas/acentos/espacios).
+//   2. De cada hoja extrae las columnas:
+//        - 'Fecha Habilitación'
+//        - 'codigo tecnico'  (hoja 1)  /  'codigo conductor' (hoja 2)
+//   3. Comprueba que las fechas del archivo coincidan con fechas ya
+//      existentes en la tabla `novedades`. Las que no coinciden se avisan
+//      y no se procesan.
+//   4. Para las fechas coincidentes, se toman las cédulas de `novedades`
+//      y se exportan SOLO aquellas que:
+//        - NO aparecen en el archivo externo (ni como codigo tecnico ni
+//          como codigo conductor), y
+//        - su columna `novedad` es una de las permitidas:
+//          APOYO, CAPACITACION, DISPONIBLE, LECTURA, RESTRICCION.
+//   5. Exporta un XLSX con columnas:
+//        CEDULA | NOMBRE | NOVEDAD | SUPERVISOR ZONA | FECHA
+// ============================================================
+
+const NOVEDADES_VALIDAS_ANALISIS = [
+    'APOYO', 'CAPACITACION', 'DISPONIBLE', 'LECTURA', 'RESTRICCION'
+];
+
+const HOJA_CHARLAS = 'charlas y habilitacion';
+const HOJA_PREOPERACIONAL = 'preoperacional';
+
+// Normaliza texto para comparar cabeceras/nombres de hoja:
+// minúsculas, sin acentos, espacios colapsados.
+function normKey(s) {
+    return String(s ?? '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+// Normaliza CEDULA/CODIGO a texto comparable: sin espacios, sin .0,
+// sin caracteres raros. Las cédulas son numéricas en formato texto.
+function normCodigo(v) {
+    if (v === null || v === undefined) return '';
+    let s = String(v).trim();
+    // Quitar ".0" final típico de celdas numéricas leídas por XLSX
+    if (/^\d+\.0+$/.test(s)) s = s.replace(/\.0+$/, '');
+    // Quitar espacios internos
+    s = s.replace(/\s+/g, '');
+    return s;
+}
+
+// Busca el índice de una columna en la fila de encabezados usando un
+// matcher de cabeceras. Devuelve -1 si no se encuentra.
+function findColumnIndex(headerRow, matcher) {
+    if (!Array.isArray(headerRow)) return -1;
+    for (let i = 0; i < headerRow.length; i++) {
+        const nk = normKey(headerRow[i]);
+        if (matcher(nk)) return i;
+    }
+    return -1;
+}
+
+// Localiza la fila de encabezados dentro de las primeras filas (por si hay
+// títulos encima). Devuelve el índice de fila o -1.
+function findHeaderRowIndex(rows, requiredMatchers) {
+    const maxScan = Math.min(rows.length, 20);
+    for (let r = 0; r < maxScan; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row)) continue;
+        const allFound = requiredMatchers.every(
+            (m) => findColumnIndex(row, m) !== -1
+        );
+        if (allFound) return r;
+    }
+    return -1;
+}
+
+// Busca el nombre real de la hoja dentro del workbook según un objetivo
+// normalizado (p.ej. 'charlas y habilitacion').
+function findSheetName(workbook, targetNorm) {
+    const target = normKey(targetNorm);
+    return workbook.SheetNames.find((name) => {
+        const nk = normKey(name);
+        return nk === target || nk.includes(target) || target.includes(nk);
+    });
+}
+
+// Extrae { fecha, codigo, hoja } de una hoja concreta dadas las cabeceras
+// de fecha y código.
+function extraerFilasAnalisis(rows, headerRowIndex, colFecha, colCodigo, hojaNombre) {
+    const out = [];
+    for (let r = headerRowIndex + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row)) continue;
+
+        const fechaISO = normalizarFechaISO(row[colFecha]);
+        const codigo = normCodigo(row[colCodigo]);
+
+        if (!fechaISO || codigo === '') continue;
+
+        out.push({ fecha: fechaISO, codigo, hoja: hojaNombre });
+    }
+    return out;
+}
+
+// Punto de entrada: analiza el archivo externo y exporta el resultado.
+async function analizarArchivoExterno(file) {
+    if (!/\.(xlsx|xls)$/i.test(file.name)) {
+        showNovedadesMessage('El archivo debe ser Excel (.xlsx / .xls).', 'error');
+        return;
+    }
+
+    let workbook;
+    try {
+        const buffer = await file.arrayBuffer();
+        workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+    } catch (err) {
+        showNovedadesMessage('No se pudo leer el archivo: ' + err.message, 'error');
+        return;
+    }
+
+    // --- 1) Localizar hojas ---
+    const nombreHojaCharlas = findSheetName(workbook, HOJA_CHARLAS);
+    const nombreHojaPreop = findSheetName(workbook, HOJA_PREOPERACIONAL);
+
+    const faltantesHojas = [];
+    if (!nombreHojaCharlas) faltantesHojas.push(HOJA_CHARLAS);
+    if (!nombreHojaPreop) faltantesHojas.push(HOJA_PREOPERACIONAL);
+
+    if (faltantesHojas.length > 0) {
+        showNovedadesMessage(
+            'No se encontraron las hojas requeridas: ' + faltantesHojas.join(', ') +
+            '. Hojas disponibles: ' + workbook.SheetNames.join(', '),
+            'error'
+        );
+        return;
+    }
+
+    // --- 2) Extraer filas de cada hoja ---
+    const matcherFecha = (nk) => nk === 'fecha habilitacion' || nk.startsWith('fecha habilitacion');
+    const matcherCodigoTecnico = (nk) => nk.includes('codigo') && nk.includes('tecnico');
+    const matcherCodigoConductor = (nk) => nk.includes('codigo') && nk.includes('conductor');
+
+    const extractos = [];
+
+    // Hoja 1: charlas y habilitacion
+    {
+        const ws = workbook.Sheets[nombreHojaCharlas];
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+        const hIdx = findHeaderRowIndex(rows, [matcherFecha, matcherCodigoTecnico]);
+        if (hIdx === -1) {
+            showNovedadesMessage(
+                `La hoja "${nombreHojaCharlas}" no tiene las columnas 'Fecha Habilitación' y 'codigo tecnico'.`,
+                'error'
+            );
+            return;
+        }
+        const headerRow = rows[hIdx];
+        const colFecha = findColumnIndex(headerRow, matcherFecha);
+        const colCodigo = findColumnIndex(headerRow, matcherCodigoTecnico);
+        extractos.push(...extraerFilasAnalisis(rows, hIdx, colFecha, colCodigo, 'charlas y habilitacion'));
+    }
+
+    // Hoja 2: Preoperacional
+    {
+        const ws = workbook.Sheets[nombreHojaPreop];
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
+        const hIdx = findHeaderRowIndex(rows, [matcherFecha, matcherCodigoConductor]);
+        if (hIdx === -1) {
+            showNovedadesMessage(
+                `La hoja "${nombreHojaPreop}" no tiene las columnas 'Fecha Habilitación' y 'codigo conductor'.`,
+                'error'
+            );
+            return;
+        }
+        const headerRow = rows[hIdx];
+        const colFecha = findColumnIndex(headerRow, matcherFecha);
+        const colCodigo = findColumnIndex(headerRow, matcherCodigoConductor);
+        extractos.push(...extraerFilasAnalisis(rows, hIdx, colFecha, colCodigo, 'Preoperacional'));
+    }
+
+    if (extractos.length === 0) {
+        showNovedadesMessage('El archivo no contiene filas válidas con Fecha Habilitación y código.', 'error');
+        return;
+    }
+
+    // --- 3) Cargar TODAS las novedades desde Supabase ---
+    const client = getSupabaseClient();
+    if (!client) {
+        showNovedadesMessage('No se pudo inicializar Supabase (revisa config.js).', 'error');
+        return;
+    }
+
+    showNovedadesMessage('Analizando contra la tabla de novedades...', 'info');
+
+    let novedadesRows = [];
+    try {
+        // Solo las columnas que necesitamos
+        const { data, error } = await client
+            .from(NOVEDADES_TABLE)
+            .select('fecha, nombre, cedula, novedad, supervisor_zona');
+        if (error) throw error;
+        novedadesRows = data || [];
+    } catch (err) {
+        showNovedadesMessage('Error al leer novedades desde Supabase: ' + err.message, 'error');
+        return;
+    }
+
+    // Fechas presentes en novedades (para validar coincidencia)
+    const fechasNovedades = new Set();
+
+    novedadesRows.forEach((row) => {
+        const f = normalizarFechaISO(row.fecha);
+        if (f) fechasNovedades.add(f);
+    });
+
+    // --- 4) Comparar fechas y clasificar ---
+    // Regla: se exportan las cédulas que SÍ están en `novedades` pero que
+    // NO aparecen en el archivo externo, y solo cuando su `novedad` es una
+    // de las permitidas (APOYO, CAPACITACION, DISPONIBLE, LECTURA, RESTRICCION).
+    const fechasArchivo = Array.from(new Set(extractos.map((e) => e.fecha))).sort();
+    const fechasCoincidentes = fechasArchivo.filter((f) => fechasNovedades.has(f));
+    const fechasSinCoincidencia = fechasArchivo.filter((f) => !fechasNovedades.has(f));
+
+    const setFechasOk = new Set(fechasCoincidentes);
+    // normalizar las novedades válidas a la MISMA forma que normKey()
+    // (minúsculas, sin acentos) para que la comparación funcione.
+    const validasSet = new Set(NOVEDADES_VALIDAS_ANALISIS.map((n) => normKey(n)));
+
+    // Set de códigos del archivo externo (solo de las fechas coincidentes)
+    const codigosArchivo = new Set();
+    extractos.forEach((item) => {
+        if (setFechasOk.has(item.fecha)) {
+            codigosArchivo.add(item.codigo);
+        }
+    });
+
+    // Filas de novedades restringidas a las fechas coincidentes
+    const novedadesEnFechas = novedadesRows.filter(
+        (r) => setFechasOk.has(normalizarFechaISO(r.fecha))
+    );
+
+    // DIAGNÓSTICO: valores reales de `novedad` en las filas que no están
+    // en el archivo, para entender por qué el filtro no coincide.
+    (function diagnostico() {
+        const conteoNovedadesAusentes = new Map();
+        novedadesEnFechas.forEach((row) => {
+            const ced = normCodigo(row.cedula);
+            if (ced === '') return;
+            if (codigosArchivo.has(ced)) return; // solo ausentes
+            const raw = (row.novedad ?? '').toString();
+            const k = `${JSON.stringify(raw)} | normKey="${normKey(raw)}"`;
+            conteoNovedadesAusentes.set(k, (conteoNovedadesAusentes.get(k) || 0) + 1);
+        });
+        console.group('[ANÁLISIS XLSX] Diagnóstico de novedad en ausentes-en-archivo');
+        console.log('Novedades válidas esperadas:', NOVEDADES_VALIDAS_ANALISIS);
+        console.log('Valores distintos encontrados (raw | normKey) y su conteo:');
+        Array.from(conteoNovedadesAusentes.entries())
+            .sort((a, b) => b[1] - a[1])
+            .forEach(([k, c]) => console.log(`  ${c.toString().padStart(4)} × ${k}`));
+        console.log('Muestra de códigos del archivo (primeros 10):', Array.from(codigosArchivo).slice(0, 10));
+        console.log('Muestra de cedulas de novedades en fechas (primeras 10):',
+            novedadesEnFechas.map((r) => normCodigo(r.cedula)).filter(Boolean).slice(0, 10));
+        console.groupEnd();
+    })();
+
+    const reporte = []; // filas para exportar
+    let totalNovedadesFechas = 0;
+    let ausentesEnArchivo = 0; // cédulas de novedades que NO están en el archivo
+    let validas = 0;           // ... y además tienen novedad permitida
+    let novedadNoValida = 0;   // ausentes en archivo pero con novedad NO permitida
+    let duplicados = 0;        // ausentes repetidos (misma fecha+cédula)
+
+    // Para no duplicar (misma fecha + misma cédula)
+    const vistos = new Set();
+
+    novedadesEnFechas.forEach((row) => {
+        totalNovedadesFechas++;
+
+        const cedulaNorm = normCodigo(row.cedula);
+        if (cedulaNorm === '') return;
+
+        // ¿La cédula de novedades aparece en el archivo externo?
+        const estaEnArchivo = codigosArchivo.has(cedulaNorm);
+
+        // Nos interesan SOLO las que NO están en el archivo externo.
+        if (estaEnArchivo) return;
+
+        ausentesEnArchivo++;
+
+        const dedupeKey = `${normalizarFechaISO(row.fecha)}|${cedulaNorm}`;
+        if (vistos.has(dedupeKey)) {
+            duplicados++;
+            return;
+        }
+        vistos.add(dedupeKey);
+
+        const novedadVal = (row.novedad ?? '').toString().trim();
+        const novedadKey = normKey(novedadVal);
+
+        // Solo exportar si su novedad está entre las permitidas.
+        if (!validasSet.has(novedadKey)) {
+            novedadNoValida++;
+            return;
+        }
+
+        validas++;
+        reporte.push({
+            cedula: cedulaNorm,
+            nombre: coerceCell(row.nombre) || '',
+            novedad: novedadVal,
+            supervisor_zona: coerceCell(row.supervisor_zona) || '',
+            fecha: normalizarFechaISO(row.fecha)
+        });
+    });
+
+    // --- 5) Mostrar resumen en el panel ---
+    renderNovedadesAnalisisResumen({
+        totalFilasArchivo: extractos.length,
+        totalNovedadesFechas,
+        ausentesEnArchivo,
+        validas,
+        novedadNoValida,
+        duplicados,
+        fechasCoincidentes,
+        fechasSinCoincidencia
+    });
+
+    if (reporte.length === 0) {
+        showNovedadesMessage(
+            'El análisis no generó registros para exportar (revisa fechas y novedades).',
+            'info'
+        );
+        return;
+    }
+
+    // --- 6) Exportar XLSX ---
+    exportarResultadoAnalisis(reporte, file.name);
+}
+
+// Muestra las estadísticas del análisis en el panel superior.
+function renderNovedadesAnalisisResumen(stats) {
+    const panel = document.getElementById('novedadesAnalisisPanel');
+    const cont = document.getElementById('novedadesAnalisisStats');
+    const aviso = document.getElementById('novedadesAnalisisAviso');
+    if (!panel || !cont) return;
+
+    panel.style.display = 'block';
+    cont.innerHTML = '';
+
+    const chips = [
+        { label: 'Filas del archivo', value: stats.totalFilasArchivo, cls: '' },
+        { label: 'Novedades en fechas', value: stats.totalNovedadesFechas, cls: '' },
+        { label: 'No están en archivo', value: stats.ausentesEnArchivo, cls: 'stat-faltante' },
+        { label: 'Duplicados', value: stats.duplicados || 0, cls: '' },
+        { label: 'Exportables', value: stats.validas, cls: 'stat-valida' },
+        { label: 'Novedad no válida', value: stats.novedadNoValida, cls: 'stat-fecha-warn' },
+    ];
+
+    chips.forEach((c) => {
+        const div = document.createElement('div');
+        div.className = 'novedades-stat-chip ' + c.cls;
+        div.innerHTML = `<span class="stat-label">${c.label}</span><span class="stat-value">${c.value}</span>`;
+        cont.appendChild(div);
+    });
+
+    if (stats.fechasSinCoincidencia && stats.fechasSinCoincidencia.length > 0) {
+        aviso.style.display = 'block';
+        aviso.textContent =
+            '⚠ Fechas del archivo sin coincidencia en novedades (no se procesaron): ' +
+            stats.fechasSinCoincidencia.join(', ');
+    } else {
+        aviso.style.display = 'none';
+        aviso.textContent = '';
+    }
+}
+
+// Genera y descarga el XLSX con el resultado del análisis.
+function exportarResultadoAnalisis(reporte, nombreOriginal) {
+    const headers = ['CEDULA', 'NOMBRE', 'NOVEDAD', 'SUPERVISOR ZONA', 'FECHA'];
+
+    const exportRows = reporte.map((r) => ({
+        'CEDULA': r.cedula,
+        'NOMBRE': r.nombre,
+        'NOVEDAD': r.novedad,
+        'SUPERVISOR ZONA': r.supervisor_zona,
+        'FECHA': r.fecha,
+    }));
+
+    try {
+        const worksheet = XLSX.utils.json_to_sheet(exportRows, { header: headers });
+
+        // Anchos de columna orientativos
+        worksheet['!cols'] = [
+            { wch: 16 }, // CEDULA
+            { wch: 34 }, // NOMBRE
+            { wch: 16 }, // NOVEDAD
+            { wch: 28 }, // SUPERVISOR ZONA
+            { wch: 12 }, // FECHA
+        ];
+
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, worksheet, 'Analisis');
+
+        const fecha = new Date().toISOString().split('T')[0];
+        const base = (nombreOriginal || 'archivo').replace(/\.[^.]+$/, '').replace(/[^\w\-]+/g, '_');
+        const filename = `analisis_${base}_${fecha}.xlsx`;
+        XLSX.writeFile(workbook, filename);
+
+        showNovedadesMessage(
+            `Análisis exportado: ${filename} (${exportRows.length} registros).`,
+            'success'
+        );
+    } catch (err) {
+        showNovedadesMessage('Error al exportar el análisis: ' + err.message, 'error');
     }
 }
